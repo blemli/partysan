@@ -4,6 +4,7 @@ namespace Blemli\Partysan\Commands;
 
 use Blemli\Partysan\Audit\AuditContext;
 use Blemli\Partysan\Audit\AuditException;
+use Blemli\Partysan\Audit\AuditFixer;
 use Blemli\Partysan\Audit\AuditScanner;
 use Blemli\Partysan\Audit\Finding;
 use Blemli\Partysan\Audit\IgnoreList;
@@ -22,7 +23,11 @@ class AuditCommand extends Command
                             {--only= : Comma-separated scanners to run (composer, npm, docker, eol)}
                             {--without= : Comma-separated scanners to skip}
                             {--severity= : Lowest severity to report and fail on: low, medium, high or critical}
-                            {--critical : Only report critical vulnerabilities (same as --severity=critical)}
+                            {--critical : Only critical findings (same as --severity=critical)}
+                            {--high : High and critical findings}
+                            {--medium : Medium, high and critical findings}
+                            {--low : Everything with a known severity}
+                            {--fix : Update the composer and node packages behind the reported findings, then audit again}
                             {--no-dev : Leave out development dependencies}
                             {--ignore= : Comma-separated finding ids (e.g. a CVE) to ignore for a week, then audit}
                             {--json : Print the result as JSON}';
@@ -70,6 +75,43 @@ class AuditCommand extends Command
 
         $ran = array_keys($found);
 
+        $counts = fn (Finding $finding): bool => $ignored->until($finding) === null
+            && ($minimum === null || $finding->severity->atLeast($minimum));
+
+        $fixed = [];
+
+        if ($this->option('fix')) {
+            foreach ($scanners as $scanner) {
+                $targets = array_values(array_filter($found[$scanner->key()] ?? [], $counts));
+
+                if (! $scanner instanceof AuditFixer || $targets === []) {
+                    continue;
+                }
+
+                try {
+                    $command = $scanner->fix($context, $targets);
+                } catch (AuditException $e) {
+                    $context->fail("{$scanner->key()}: could not fix: {$e->getMessage()}");
+
+                    continue;
+                }
+
+                if (! $json) {
+                    $this->components->twoColumnDetail("Fixing {$scanner->key()}", '<fg=gray>'.Str::limit(implode(' ', $command), 80).'</>');
+                }
+
+                $found[$scanner->key()] = $this->scan($scanner, $context, $json);
+
+                $left = array_map(fn (Finding $finding) => "{$finding->package}|{$finding->id}", $found[$scanner->key()]);
+
+                foreach ($targets as $target) {
+                    if (! in_array("{$target->package}|{$target->id}", $left, true)) {
+                        $fixed[] = $target;
+                    }
+                }
+            }
+        }
+
         $findings = array_merge(...array_values($found));
         $skipped = [];
 
@@ -93,6 +135,7 @@ class AuditCommand extends Command
                 'findings' => array_map(fn (Finding $finding) => $finding->toArray(), $reported),
                 'summary' => $this->counts($reported),
                 'hidden' => $hidden,
+                'fixed' => array_map(fn (Finding $finding) => $finding->toArray(), $fixed),
                 'ignored' => $skipped,
                 'notes' => $context->notes(),
                 'errors' => $context->failures(),
@@ -102,6 +145,10 @@ class AuditCommand extends Command
         }
 
         $this->render($reported);
+
+        if ($fixed !== []) {
+            $this->components->info(sprintf('Fixed %d %s: %s.', count($fixed), Str::plural('issue', count($fixed)), implode(', ', array_unique(array_map(fn (Finding $finding) => "{$finding->package} ({$finding->id})", $fixed)))));
+        }
 
         if ($skipped !== []) {
             $this->components->warn('Ignored: '.implode(', ', array_map(fn (string $id, string $until) => "{$id} (until {$until})", array_keys($skipped), $skipped)).'.');
@@ -226,8 +273,11 @@ class AuditCommand extends Command
      */
     protected function minimumSeverity(): Severity|false|null
     {
-        if ($this->option('critical')) {
-            return Severity::Critical;
+        // With several shortcuts the strictest one wins.
+        foreach ([Severity::Critical, Severity::High, Severity::Medium, Severity::Low] as $severity) {
+            if ($this->option($severity->value)) {
+                return $severity;
+            }
         }
 
         $value = $this->option('severity') ?: config('partysan.audit.severity');

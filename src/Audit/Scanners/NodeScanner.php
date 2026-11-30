@@ -4,6 +4,7 @@ namespace Blemli\Partysan\Audit\Scanners;
 
 use Blemli\Partysan\Audit\AuditContext;
 use Blemli\Partysan\Audit\AuditException;
+use Blemli\Partysan\Audit\AuditFixer;
 use Blemli\Partysan\Audit\AuditScanner;
 use Blemli\Partysan\Audit\Finding;
 use Blemli\Partysan\Audit\Severity;
@@ -13,7 +14,7 @@ use Illuminate\Support\Facades\File;
  * JavaScript dependencies, via the audit command of whichever package manager
  * owns the lockfile: npm, pnpm, yarn (classic and berry) or bun.
  */
-class NodeScanner implements AuditScanner
+class NodeScanner implements AuditFixer, AuditScanner
 {
     /** @var array<string, string> lockfile => package manager */
     public const LOCKFILES = [
@@ -51,6 +52,49 @@ class NodeScanner implements AuditScanner
             'yarn' => $this->yarn($context),
             'bun' => $this->bun($context),
         };
+    }
+
+    /**
+     * Update the affected packages within the ranges of package.json, with
+     * the package manager that owns the lockfile.
+     */
+    public function fix(AuditContext $context, array $findings): array
+    {
+        $lockfile = $this->lockfile($context);
+
+        if ($lockfile === null) {
+            throw new AuditException('there is no lockfile to update.');
+        }
+
+        $packages = array_values(array_unique(array_map(fn (Finding $finding) => $finding->package, $findings)));
+        $manager = self::LOCKFILES[$lockfile];
+
+        if ($manager === 'yarn') {
+            $version = $context->run(['yarn', '--version']);
+
+            if (! $version->successful()) {
+                throw new AuditException($context->describeFailure(['yarn', '--version'], $version));
+            }
+
+            $manager = str_starts_with(trim($version->output()), '1.') ? 'yarn' : 'yarn-berry';
+        }
+
+        // In someone else's directory, do not run its install scripts.
+        $command = match ($manager) {
+            'npm' => ['npm', 'update', ...$packages, ...($context->external ? ['--ignore-scripts'] : [])],
+            'pnpm' => ['pnpm', 'update', ...$packages, ...($context->external ? ['--ignore-scripts'] : [])],
+            'yarn' => ['yarn', 'upgrade', ...$packages, ...($context->external ? ['--ignore-scripts'] : [])],
+            'yarn-berry' => ['yarn', 'up', '--recursive', ...$packages, ...($context->external ? ['--mode=skip-build'] : [])],
+            'bun' => ['bun', 'update', ...$packages, ...($context->external ? ['--ignore-scripts'] : [])],
+        };
+
+        $result = $context->run($command);
+
+        if (! $result->successful()) {
+            throw new AuditException($context->describeFailure($command, $result));
+        }
+
+        return $command;
     }
 
     protected function lockfile(AuditContext $context): ?string

@@ -608,3 +608,68 @@ it('shows the last lines of a failing tool, where the reason is', function () {
         ->expectsOutputToContain('ERROR pull access denied')
         ->assertFailed();
 });
+
+it('fixes only what the severity filter reports and audits again', function () {
+    composerProject($this->project);
+
+    $after = json_decode(composerReport(), true);
+    unset($after['advisories']['vendor/http']);
+
+    Process::fake([
+        '*composer*update*' => Process::result('updated'),
+        '*composer*audit*' => Process::sequence()
+            ->push(Process::result(composerReport(), exitCode: 1))
+            ->push(Process::result(json_encode($after), exitCode: 1)),
+    ]);
+
+    Artisan::call('audit', ['--high' => true, '--fix' => true, '--json' => true]);
+    $result = json_decode(Artisan::output(), true);
+
+    expect(array_column($result['fixed'], 'id'))->toBe(['CVE-2026-0001'])
+        ->and($result['findings'])->toBe([])
+        ->and($result['hidden'])->toBe(1);
+
+    // The advisory without a severity is below --high, so its package is left alone.
+    Process::assertRan(fn ($process) => $process->command === ['composer', 'update', 'vendor/http', '--with-dependencies', '--no-interaction']);
+});
+
+it('fixes node packages with the package manager that owns the lockfile', function () {
+    File::put("{$this->project}/package.json", '{}');
+    File::put("{$this->project}/package-lock.json", '{}');
+
+    Process::fake([
+        '*node*--version*' => Process::result('v22.1.0'),
+        '*npm*update*' => Process::result('updated'),
+        '*npm*audit*' => Process::sequence()
+            ->push(Process::result(npmReport(), exitCode: 1))
+            ->push(Process::result('{"vulnerabilities":{}}')),
+    ]);
+
+    $this->artisan('audit', ['--fix' => true])
+        ->expectsOutputToContain('Fixed 2 issues')
+        ->assertSuccessful();
+
+    Process::assertRan(fn ($process) => $process->command === ['npm', 'update', 'parser']);
+});
+
+it('reports a fix that did not work', function () {
+    composerProject($this->project);
+
+    Process::fake([
+        '*composer*update*' => Process::result(errorOutput: 'Your requirements could not be resolved', exitCode: 2),
+        '*composer*audit*' => Process::result(composerReport(), exitCode: 1),
+    ]);
+
+    $this->artisan('audit', ['--fix' => true])
+        ->expectsOutputToContain('could not fix')
+        ->assertFailed();
+});
+
+it('does not touch anything with --fix when nothing is reported', function () {
+    composerProject($this->project);
+    Process::fake(['*composer*audit*' => Process::result(composerReport(), exitCode: 1)]);
+
+    $this->artisan('audit', ['--fix' => true, '--ignore' => 'CVE-2026-0001,PKSA-2222'])->assertSuccessful();
+
+    Process::assertDidntRun(fn ($process) => in_array('update', (array) $process->command, true));
+});

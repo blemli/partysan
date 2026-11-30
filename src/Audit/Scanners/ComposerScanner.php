@@ -3,6 +3,8 @@
 namespace Blemli\Partysan\Audit\Scanners;
 
 use Blemli\Partysan\Audit\AuditContext;
+use Blemli\Partysan\Audit\AuditException;
+use Blemli\Partysan\Audit\AuditFixer;
 use Blemli\Partysan\Audit\AuditScanner;
 use Blemli\Partysan\Audit\Finding;
 use Blemli\Partysan\Audit\Severity;
@@ -11,7 +13,7 @@ use Illuminate\Support\Facades\File;
 /**
  * PHP dependencies, via `composer audit`.
  */
-class ComposerScanner implements AuditScanner
+class ComposerScanner implements AuditFixer, AuditScanner
 {
     public function key(): string
     {
@@ -65,6 +67,29 @@ class ComposerScanner implements AuditScanner
         }
 
         return $findings;
+    }
+
+    /**
+     * Update the affected packages within the constraints of composer.json.
+     */
+    public function fix(AuditContext $context, array $findings): array
+    {
+        $packages = array_values(array_unique(array_map(fn (Finding $finding) => $finding->package, $findings)));
+
+        $command = ['composer', 'update', ...$packages, '--with-dependencies', '--no-interaction'];
+
+        // In someone else's directory, do not run its plugins and scripts.
+        if ($context->external) {
+            array_push($command, '--no-plugins', '--no-scripts');
+        }
+
+        $result = $context->run($command);
+
+        if (! $result->successful()) {
+            throw new AuditException($context->describeFailure($command, $result));
+        }
+
+        return $command;
     }
 
     /** @return array<string, string> */

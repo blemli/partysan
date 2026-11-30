@@ -29,7 +29,9 @@ Check everything the app is built on for known vulnerabilities (CVEs) and for ru
 ```bash
 php artisan audit                     # composer, npm, docker images and end-of-life runtimes
 php artisan audit --critical          # only critical vulnerabilities
-php artisan audit --severity=high     # high and critical
+php artisan audit --high              # high and critical (also --medium, --low, --severity=high)
+php artisan audit --fix               # update the affected composer and node packages, then audit again
+php artisan audit --high --fix        # ...but only those with a high or critical finding
 php artisan audit --no-dev            # leave out development dependencies
 php artisan audit --only=composer,npm
 php artisan audit --without=docker
@@ -49,6 +51,8 @@ php artisan audit -v                  # also print the advisory links
 A scanner only runs when the project uses its technology. The command exits with `1` when a vulnerability is reported **or when something could not be audited** (a tool that is not installed, an image that cannot be pulled, no network), so a broken check never looks like a clean one; skip a scanner on purpose with `--without`.
 
 `--severity` (or `audit.severity` in the config) sets the lowest severity that is reported and fails the command; what stays below it is only counted. Advisories without any severity, which `composer audit` produces for some sources, are shown by default and hidden as soon as a threshold is set.
+
+`--fix` updates the packages behind the reported findings and nothing else, so it honours the severity filter and the ignore list: `--high --fix` leaves a package with only a medium finding alone. It runs `composer update <packages> --with-dependencies` and the update command of the node package manager (`npm update`, `pnpm update`, `yarn upgrade` / `yarn up`, `bun update`), both within the version constraints of `composer.json` and `package.json`, then audits again and reports what is left. A finding that needs a new major version stays and has to be resolved by hand; docker images and end-of-life runtimes cannot be fixed automatically either.
 
 Docker images are scanned side by side, four at a time (`audit.docker.concurrency`), with a progress bar. The first scan of an image is slow because the scanner has to download it; later runs use the scanner's own cache. When docker scout cannot read the local copy of an image it is scanned from the registry instead.
 
