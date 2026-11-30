@@ -109,7 +109,7 @@ it('reports composer advisories with the locked version and fails', function () 
         ->expectsOutputToContain('Found 2 issues (1 critical, 1 unknown)')
         ->assertFailed();
 
-    Process::assertRan(fn ($process) => $process->command === ['composer', 'audit', '--format=json', '--no-interaction', '--locked']);
+    Process::assertRan(fn ($process) => $process->command === ['composer', 'audit', '--format=json', '--no-interaction', '--no-plugins', '--no-scripts', '--locked']);
 });
 
 it('passes when nothing is found', function () {

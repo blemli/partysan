@@ -27,7 +27,9 @@ class ComposerScanner implements AuditScanner
     {
         $locked = File::isFile($context->path('composer.lock'));
 
-        $command = ['composer', 'audit', '--format=json', '--no-interaction'];
+        // An audit needs neither plugins nor scripts, and both are code from
+        // the audited directory, which with --path may be someone else's.
+        $command = ['composer', 'audit', '--format=json', '--no-interaction', '--no-plugins', '--no-scripts'];
 
         if ($locked) {
             $command[] = '--locked';
