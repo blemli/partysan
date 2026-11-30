@@ -571,3 +571,13 @@ it('names the source explicitly when an image name looks like a grype source', f
     Process::assertRan(fn ($process) => $process->command === ['grype', 'registry:file:1', '--output', 'json', '--quiet']);
     Process::assertRan(fn ($process) => $process->command === ['grype', 'php:8.4-fpm', '--output', 'json', '--quiet']);
 });
+
+it('leaves dockerfiles of nested checkouts alone', function () {
+    File::put("{$this->project}/Dockerfile", "FROM php:8.4-fpm\n");
+    File::ensureDirectoryExists("{$this->project}/work/copy/docker");
+    File::put("{$this->project}/work/copy/.git", 'gitdir: elsewhere');
+    File::put("{$this->project}/work/copy/Dockerfile", "FROM php:8.1-fpm\n");
+    File::put("{$this->project}/work/copy/docker/Dockerfile", "FROM php:8.0-fpm\n");
+
+    expect((new DockerScanner)->images(new AuditContext($this->project)))->toBe(['php:8.4-fpm']);
+});

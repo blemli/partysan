@@ -275,7 +275,30 @@ class DockerScanner implements AuditScanner
             ->notName(['*.dockerignore'])
             ->sortByName();
 
-        return array_values(array_map(fn ($file) => $file->getPathname(), iterator_to_array($finder)));
+        $files = [];
+
+        foreach ($finder as $file) {
+            // A directory with its own .git (a worktree, a submodule, a nested
+            // clone) is another checkout, not part of this project.
+            $directory = $file->getRelativePath();
+            $nested = false;
+
+            while ($directory !== '' && $directory !== '.') {
+                if (file_exists($context->path($directory.'/.git'))) {
+                    $nested = true;
+
+                    break;
+                }
+
+                $directory = dirname($directory);
+            }
+
+            if (! $nested) {
+                $files[] = $file->getPathname();
+            }
+        }
+
+        return $files;
     }
 
     /**
