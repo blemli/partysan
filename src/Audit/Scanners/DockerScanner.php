@@ -57,21 +57,32 @@ class DockerScanner implements AuditScanner
         }
 
         $scanner = $this->scanner($context, count($images));
+        $total = count($images);
+        $reports = $this->reports($context, $scanner, $images, 0, $total);
+
+        // docker scout exports the local copy of an image first, which fails
+        // when that copy is incomplete; the registry still has all of it.
+        if ($scanner === 'scout' && $retry = array_keys(array_filter($reports, fn ($report) => $report instanceof AuditException))) {
+            $reports = array_replace($reports, $this->reports($context, 'scout', $retry, $total - count($retry), $total, 'registry://'));
+        }
+
         $findings = [];
 
         foreach ($images as $image) {
-            try {
-                $found = match ($scanner) {
-                    'trivy' => $this->trivy($context, $image),
-                    'grype' => $this->grype($context, $image),
-                    'scout' => $this->scout($context, $image),
-                };
-            } catch (AuditException $e) {
+            $report = $reports[$image];
+
+            if ($report instanceof AuditException) {
                 // One image that cannot be pulled must not hide the others.
-                $context->fail("docker: could not scan [{$image}]: {$e->getMessage()}");
+                $context->fail("docker: could not scan [{$image}]: {$report->getMessage()}");
 
                 continue;
             }
+
+            $found = match ($scanner) {
+                'trivy' => $this->trivy($image, $report),
+                'grype' => $this->grype($image, $report),
+                'scout' => $this->scout($image, $report),
+            };
 
             foreach ($found as $finding) {
                 $findings[$finding->source.'|'.$finding->package.'|'.$finding->version.'|'.$finding->id] ??= $finding;
@@ -79,6 +90,55 @@ class DockerScanner implements AuditScanner
         }
 
         return array_values($findings);
+    }
+
+    /**
+     * Scan the images side by side and decode what the scanner printed.
+     *
+     * @param  'trivy'|'grype'|'scout'  $scanner
+     * @param  list<string>  $images
+     * @return array<string, array<array-key, mixed>|AuditException>
+     */
+    protected function reports(AuditContext $context, string $scanner, array $images, int $done, int $total, string $source = 'image://'): array
+    {
+        $commands = [];
+
+        foreach ($images as $image) {
+            $commands[$image] = match ($scanner) {
+                'trivy' => ['trivy', 'image', '--quiet', '--scanners', 'vuln', '--format', 'json', $image],
+                // Name the source explicitly when the image name itself looks like one.
+                'grype' => ['grype', preg_match(self::GRYPE_SCHEMES, $image) === 1 ? "registry:{$image}" : $image, '--output', 'json', '--quiet'],
+                // image:// is scout's default source (local copy, else registry),
+                // spelled out so that no part of the name can be taken for
+                // another one (fs://, archive://, sbom://).
+                'scout' => ['docker', 'scout', 'cves', '--format', 'sarif', $source.$image],
+            };
+        }
+
+        $results = $context->concurrently(
+            $commands,
+            (int) config('partysan.audit.docker.concurrency', 4),
+            fn (array $finished, array $running) => $context->progress(
+                $done + count($finished),
+                $total,
+                $running === [] ? '' : ($source === 'registry://' ? 'retrying from the registry: ' : 'scanning ').implode(', ', $running),
+            ),
+        );
+
+        $reports = [];
+
+        foreach ($results as $image => $result) {
+            if ($result instanceof AuditException) {
+                $reports[$image] = $result;
+
+                continue;
+            }
+
+            $reports[$image] = AuditContext::decode($result->output())
+                ?? new AuditException($context->describeFailure($commands[$image], $result));
+        }
+
+        return $reports;
     }
 
     /**
@@ -112,11 +172,11 @@ class DockerScanner implements AuditScanner
     }
 
     /**
+     * @param  array<array-key, mixed>  $report
      * @return list<Finding>
      */
-    protected function trivy(AuditContext $context, string $image): array
+    protected function trivy(string $image, array $report): array
     {
-        $report = $context->json(['trivy', 'image', '--quiet', '--scanners', 'vuln', '--format', 'json', $image]);
         $findings = [];
 
         foreach ((array) ($report['Results'] ?? []) as $result) {
@@ -138,14 +198,11 @@ class DockerScanner implements AuditScanner
     }
 
     /**
+     * @param  array<array-key, mixed>  $report
      * @return list<Finding>
      */
-    protected function grype(AuditContext $context, string $image): array
+    protected function grype(string $image, array $report): array
     {
-        // Name the source explicitly when the image name itself looks like one.
-        $target = preg_match(self::GRYPE_SCHEMES, $image) === 1 ? "registry:{$image}" : $image;
-
-        $report = $context->json(['grype', $target, '--output', 'json', '--quiet']);
         $findings = [];
 
         foreach ((array) ($report['matches'] ?? []) as $match) {
@@ -169,13 +226,11 @@ class DockerScanner implements AuditScanner
     }
 
     /**
+     * @param  array<array-key, mixed>  $report
      * @return list<Finding>
      */
-    protected function scout(AuditContext $context, string $image): array
+    protected function scout(string $image, array $report): array
     {
-        // image:// is scout's default source, spelled out so that no part of
-        // the name can be taken for another one (fs://, archive://, sbom://).
-        $report = $context->json(['docker', 'scout', 'cves', '--format', 'sarif', "image://{$image}"]);
         $findings = [];
 
         foreach ((array) ($report['runs'] ?? []) as $run) {

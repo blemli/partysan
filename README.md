@@ -50,6 +50,8 @@ A scanner only runs when the project uses its technology. The command exits with
 
 `--severity` (or `audit.severity` in the config) sets the lowest severity that is reported and fails the command; what stays below it is only counted. Advisories without any severity, which `composer audit` produces for some sources, are shown by default and hidden as soon as a threshold is set.
 
+Docker images are scanned side by side, four at a time (`audit.docker.concurrency`), with a progress bar. The first scan of an image is slow because the scanner has to download it; later runs use the scanner's own cache. When docker scout cannot read the local copy of an image it is scanned from the registry instead.
+
 The `eol` scanner reports a release that is past its end of life as `high`, and as `low` during the last 90 days before it (`audit.eol.warn_days`). PHP, Node and the database server are the ones this machine runs and reaches, which is not necessarily what production runs; the image tags describe what gets deployed. Tags that name no release (`latest`, a bare major like `php:8`) cannot be judged and are left out. It makes one request per product to endoflife.date and sends nothing about the app.
 
 `--ignore=<id>[,<id>]` records the ids from the ID column in `.audit-ignore.json` in the project root and keeps them quiet for 7 days (`audit.ignore.days`), after which they are reported again by themselves. Ignored findings are listed on every run and do not fail the command. Commit the file so the team and CI share the decision; delete a line to end it early.

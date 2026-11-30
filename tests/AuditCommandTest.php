@@ -581,3 +581,30 @@ it('leaves dockerfiles of nested checkouts alone', function () {
 
     expect((new DockerScanner)->images(new AuditContext($this->project)))->toBe(['php:8.4-fpm']);
 });
+
+it('retries from the registry when docker scout cannot read the local copy of an image', function () {
+    config()->set('partysan.audit.docker.scanner', 'scout');
+    File::put("{$this->project}/Dockerfile", "FROM php:8.4-fpm\n");
+
+    Process::fake([
+        '*docker*scout*version*' => Process::result('version: v1.24.0'),
+        '*docker*scout*cves*image://php:8.4-fpm*' => Process::result(errorOutput: "...Storing image for indexing\n\e[31mERROR\e[0m failed to copy image: content digest not found", exitCode: 1),
+        '*docker*scout*cves*registry://php:8.4-fpm*' => Process::result('{"runs":[]}'),
+    ]);
+
+    $this->artisan('audit', ['--only' => 'docker'])->assertSuccessful();
+});
+
+it('shows the last lines of a failing tool, where the reason is', function () {
+    config()->set('partysan.audit.docker.scanner', 'scout');
+    File::put("{$this->project}/Dockerfile", "FROM php:8.4-fpm\n");
+
+    Process::fake([
+        '*docker*scout*version*' => Process::result('version: v1.24.0'),
+        '*docker*scout*cves*' => Process::result(errorOutput: "i New version available\n...Pulling\n\e[31mERROR\e[0m pull access denied", exitCode: 1),
+    ]);
+
+    $this->artisan('audit', ['--only' => 'docker'])
+        ->expectsOutputToContain('ERROR pull access denied')
+        ->assertFailed();
+});

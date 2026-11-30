@@ -60,33 +60,17 @@ class AuditCommand extends Command
             external: $path !== (realpath(base_path()) ?: base_path()),
         );
 
-        $findings = [];
-        $ran = [];
+        $found = [];
 
         foreach ($scanners as $scanner) {
-            if (! $scanner->applies($context)) {
-                continue;
+            if ($scanner->applies($context)) {
+                $found[$scanner->key()] = $this->scan($scanner, $context, $json);
             }
-
-            $ran[] = $scanner->key();
-
-            $scan = function () use ($scanner, $context, &$findings): bool {
-                $failures = count($context->failures());
-
-                try {
-                    $findings = array_merge($findings, $scanner->scan($context));
-                } catch (AuditException $e) {
-                    $context->fail("{$scanner->key()}: {$e->getMessage()}");
-                } catch (ProcessTimedOutException) {
-                    $context->fail("{$scanner->key()}: timed out after {$context->timeout} seconds (see partysan.audit.timeout).");
-                }
-
-                return count($context->failures()) === $failures;
-            };
-
-            $json ? $scan() : $this->components->task("Auditing {$scanner->key()}", $scan);
         }
 
+        $ran = array_keys($found);
+
+        $findings = array_merge(...array_values($found));
         $skipped = [];
 
         foreach ($findings as $index => $finding) {
@@ -146,6 +130,95 @@ class AuditCommand extends Command
         }
 
         return $failed ? self::FAILURE : self::SUCCESS;
+    }
+
+    /**
+     * Run one scanner, turning what goes wrong into a failure of the audit.
+     *
+     * @return list<Finding>
+     */
+    protected function scan(AuditScanner $scanner, AuditContext $context, bool $quiet): array
+    {
+        $failures = count($context->failures());
+        $started = microtime(true);
+        $findings = [];
+
+        $context->onProgress = $quiet ? null : $this->progressReporter($scanner->key());
+
+        try {
+            $findings = $scanner->scan($context);
+        } catch (AuditException $e) {
+            $context->fail("{$scanner->key()}: {$e->getMessage()}");
+        } catch (ProcessTimedOutException) {
+            $context->fail("{$scanner->key()}: timed out after {$context->timeout} seconds (see partysan.audit.timeout).");
+        }
+
+        $context->progress(1, 1);
+        $context->onProgress = null;
+
+        if (! $quiet) {
+            $this->components->twoColumnDetail(
+                "Auditing {$scanner->key()}",
+                sprintf('<fg=gray>%s</> %s', $this->duration(microtime(true) - $started), count($context->failures()) === $failures ? '<fg=green;options=bold>DONE</>' : '<fg=red;options=bold>FAIL</>'),
+            );
+        }
+
+        return $findings;
+    }
+
+    /**
+     * A progress bar for scanners that report how far they are: redrawn in
+     * place on a terminal, one line per finished step everywhere else.
+     *
+     * @return \Closure(int, int, string): void
+     */
+    protected function progressReporter(string $scanner): \Closure
+    {
+        $bar = null;
+        $reported = 0;
+        $redrawn = 0.0;
+
+        return function (int $done, int $total, string $detail = '') use ($scanner, &$bar, &$reported, &$redrawn): void {
+            if ($done >= $total) {
+                $bar?->clear();
+                $bar = null;
+
+                return;
+            }
+
+            if (! $this->output->isDecorated()) {
+                if ($done > $reported) {
+                    $this->line("  <fg=gray>{$scanner}: {$done}/{$total} done</>");
+                    $reported = $done;
+                }
+
+                return;
+            }
+
+            if ($bar === null) {
+                $bar = $this->output->createProgressBar($total);
+                $bar->setFormat("  Auditing {$scanner} [%bar%] %current%/%max% <fg=gray>%elapsed% %message%</>");
+                $bar->setMessage('');
+                $bar->start();
+            }
+
+            // Redraw on progress, and once a second so the clock keeps moving.
+            if ($done !== $bar->getProgress() || microtime(true) - $redrawn >= 1) {
+                $bar->setMessage(Str::limit($detail, 70));
+                $bar->setProgress($done);
+                $bar->display();
+                $redrawn = microtime(true);
+            }
+        };
+    }
+
+    protected function duration(float $seconds): string
+    {
+        return match (true) {
+            $seconds < 1 => round($seconds * 1000).'ms',
+            $seconds < 60 => round($seconds, 1).'s',
+            default => sprintf('%dm %02ds', intdiv((int) $seconds, 60), (int) $seconds % 60),
+        };
     }
 
     /**

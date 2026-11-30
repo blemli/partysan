@@ -43,6 +43,9 @@ return [
             // trivy, grype or scout. null picks the first one installed, in that order.
             'scanner' => env('PARTYSAN_AUDIT_IMAGE_SCANNER'),
 
+            // How many images are scanned at the same time.
+            'concurrency' => (int) env('PARTYSAN_AUDIT_CONCURRENCY', 4),
+
             // Images to scan on top of those found in Dockerfiles, compose
             // files and the kamal deploy config, e.g. the image you ship.
             'images' => [
