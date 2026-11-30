@@ -25,6 +25,17 @@ class DockerScanner implements AuditScanner
         'scout' => ['docker', 'scout', 'version'],
     ];
 
+    /**
+     * [registry[:port]/]name[/name...][:tag][@algorithm:digest]
+     */
+    public const REFERENCE = '~^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d+)?/)?[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*(?::[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(?:@[a-z0-9]+:[a-f0-9]{32,})?$~';
+
+    /**
+     * Prefixes grype reads as "where to load from" rather than as an image
+     * name; `file:1` is a legal image reference and a local file to grype.
+     */
+    public const GRYPE_SCHEMES = '/^(?:dir|file|docker|docker-archive|oci-archive|oci-dir|singularity|podman|containerd|registry|sbom|purl):/';
+
     public function key(): string
     {
         return 'docker';
@@ -131,7 +142,10 @@ class DockerScanner implements AuditScanner
      */
     protected function grype(AuditContext $context, string $image): array
     {
-        $report = $context->json(['grype', $image, '--output', 'json', '--quiet']);
+        // Name the source explicitly when the image name itself looks like one.
+        $target = preg_match(self::GRYPE_SCHEMES, $image) === 1 ? "registry:{$image}" : $image;
+
+        $report = $context->json(['grype', $target, '--output', 'json', '--quiet']);
         $findings = [];
 
         foreach ((array) ($report['matches'] ?? []) as $match) {
@@ -159,7 +173,9 @@ class DockerScanner implements AuditScanner
      */
     protected function scout(AuditContext $context, string $image): array
     {
-        $report = $context->json(['docker', 'scout', 'cves', '--format', 'sarif', $image]);
+        // image:// is scout's default source, spelled out so that no part of
+        // the name can be taken for another one (fs://, archive://, sbom://).
+        $report = $context->json(['docker', 'scout', 'cves', '--format', 'sarif', "image://{$image}"]);
         $findings = [];
 
         foreach ((array) ($report['runs'] ?? []) as $run) {
@@ -225,10 +241,10 @@ class DockerScanner implements AuditScanner
         $valid = [];
 
         // Image names come from files in the audited directory and end up as
-        // an argument of the scanner, so anything that is not a plain image
-        // reference (above all a value starting with "-") is refused.
+        // an argument of the scanner, so only a plain image reference passes:
+        // no options ("-..."), no paths and no source schemes ("dir:/", "fs://").
         foreach (array_unique($images) as $image) {
-            if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._\/:@-]*$/', $image) === 1) {
+            if (preg_match(self::REFERENCE, $image) === 1) {
                 $valid[] = $image;
             } else {
                 $context->note("docker: skipped [{$image}]: not a valid image reference.");

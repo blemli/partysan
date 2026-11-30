@@ -524,11 +524,29 @@ it('rejects a --path that is not a directory', function () {
         ->assertFailed();
 });
 
-it('refuses image names that would be read as scanner options', function () {
+it('only accepts plain image references', function (string $image, bool $valid) {
+    expect(preg_match(DockerScanner::REFERENCE, $image) === 1)->toBe($valid);
+})->with([
+    ['php:8.4-fpm', true],
+    ['valkey/valkey:8', true],
+    ['registry.example.com:5000/vendor/my_app:1.0', true],
+    ['localhost:5000/tools', true],
+    ['alpine@sha256:'.str_repeat('a', 64), true],
+    ['--config=/tmp/evil.yaml', false],
+    ['dir:/etc', false],
+    ['fs://etc', false],
+    ['registry://alpine', false],
+    ['../archive.tar', false],
+    ['alpine:3 --debug', false],
+]);
+
+it('skips what is not an image reference', function () {
     File::put("{$this->project}/compose.yaml", <<<'YAML'
         services:
           db:
             image: --config=/tmp/evil.yaml
+          files:
+            image: dir:/etc
           cache:
             image: redis:7
         YAML);
@@ -536,5 +554,20 @@ it('refuses image names that would be read as scanner options', function () {
     $context = new AuditContext($this->project);
 
     expect((new DockerScanner)->images($context))->toBe(['redis:7'])
-        ->and($context->notes())->toHaveCount(1);
+        ->and($context->notes())->toHaveCount(2);
+});
+
+it('names the source explicitly when an image name looks like a grype source', function () {
+    config()->set('partysan.audit.docker.scanner', 'grype');
+    File::put("{$this->project}/Dockerfile", "FROM file:1\nFROM php:8.4-fpm\n");
+
+    Process::fake([
+        '*grype*version*' => Process::result('grype 0.90.0'),
+        '*grype*' => Process::result('{"matches":[]}'),
+    ]);
+
+    $this->artisan('audit', ['--only' => 'docker'])->assertSuccessful();
+
+    Process::assertRan(fn ($process) => $process->command === ['grype', 'registry:file:1', '--output', 'json', '--quiet']);
+    Process::assertRan(fn ($process) => $process->command === ['grype', 'php:8.4-fpm', '--output', 'json', '--quiet']);
 });
