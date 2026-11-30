@@ -523,3 +523,18 @@ it('rejects a --path that is not a directory', function () {
         ->expectsOutputToContain('is not a directory')
         ->assertFailed();
 });
+
+it('refuses image names that would be read as scanner options', function () {
+    File::put("{$this->project}/compose.yaml", <<<'YAML'
+        services:
+          db:
+            image: --config=/tmp/evil.yaml
+          cache:
+            image: redis:7
+        YAML);
+
+    $context = new AuditContext($this->project);
+
+    expect((new DockerScanner)->images($context))->toBe(['redis:7'])
+        ->and($context->notes())->toHaveCount(1);
+});

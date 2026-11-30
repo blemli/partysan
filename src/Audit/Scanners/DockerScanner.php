@@ -222,7 +222,20 @@ class DockerScanner implements AuditScanner
             $images = array_merge($images, $this->yamlImages($context, $file));
         }
 
-        return array_values(array_unique($images));
+        $valid = [];
+
+        // Image names come from files in the audited directory and end up as
+        // an argument of the scanner, so anything that is not a plain image
+        // reference (above all a value starting with "-") is refused.
+        foreach (array_unique($images) as $image) {
+            if (preg_match('/^[A-Za-z0-9][A-Za-z0-9._\/:@-]*$/', $image) === 1) {
+                $valid[] = $image;
+            } else {
+                $context->note("docker: skipped [{$image}]: not a valid image reference.");
+            }
+        }
+
+        return $valid;
     }
 
     /** @return list<string> */
