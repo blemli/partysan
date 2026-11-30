@@ -976,7 +976,7 @@ class DependencySwitchCommand extends Command
     private function runComposer(string $command): bool
     {
         $this->line("<fg=gray>$ composer {$command}</>");
-        $result = Process::path(base_path())->run("composer {$command}", function (string $type, string $output): void {
+        $result = Process::path(base_path())->timeout(1800)->run("composer {$command}", function (string $type, string $output): void {
             $this->output->write($output);
         });
 
