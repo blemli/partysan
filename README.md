@@ -37,7 +37,7 @@ php artisan db:create my_database --connection=pgsql
 php artisan db:create --charset=utf8mb4 --collation=utf8mb4_unicode_ci
 
 # use a privileged account when the app user may not create databases
-php artisan db:create --admin-user=root --admin-password=secret
+php artisan db:create --admin-user=root
 
 # skip the confirmation prompt in production
 php artisan db:create --force

@@ -18,8 +18,7 @@ class DbCreateCommand extends Command
                             {--connection= : Database connection to use (defaults to the default connection)}
                             {--charset= : Character set (mysql/mariadb) or encoding (pgsql)}
                             {--collation= : Collation (mysql/mariadb/sqlsrv)}
-                            {--admin-user= : Privileged user allowed to create databases}
-                            {--admin-password= : Password for the admin user}
+                            {--admin-user= : Privileged user allowed to create databases (its password is asked for)}
                             {--force : Force the operation to run when in production}';
 
     protected $description = 'Create the database for the given connection if it does not exist';
@@ -136,10 +135,7 @@ class DbCreateCommand extends Command
      */
     protected function createPdo(string $driver, array $config): PDO
     {
-        $username = $this->option('admin-user') ?: ($config['username'] ?? null);
-        $password = $this->option('admin-user')
-            ? $this->option('admin-password')
-            : ($config['password'] ?? null);
+        [$username, $password] = $this->credentials($config);
 
         return new PDO(
             $this->maintenanceDsn($driver, $config),
@@ -147,6 +143,24 @@ class DbCreateCommand extends Command
             $password,
             [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION],
         );
+    }
+
+    /**
+     * The connection's own credentials, or the admin user with a password that
+     * is asked for, so that it never ends up in the shell history.
+     *
+     * @param  array<string, mixed>  $config
+     * @return array{0: string|null, 1: string|null}
+     */
+    protected function credentials(array $config): array
+    {
+        $admin = $this->option('admin-user');
+
+        if (! $admin) {
+            return [$config['username'] ?? null, $config['password'] ?? null];
+        }
+
+        return [$admin, $this->secret("Password for [{$admin}]")];
     }
 
     /**

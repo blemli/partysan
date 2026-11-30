@@ -1,6 +1,7 @@
 <?php
 
 use Blemli\Partysan\Commands\DbCreateCommand;
+use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Support\Facades\File;
 use Symfony\Component\Console\Input\ArrayInput;
 use Symfony\Component\Console\Output\BufferedOutput;
@@ -49,8 +50,13 @@ function fakeDbCreateCommand(PDO $pdo): DbCreateCommand
             parent::__construct();
         }
 
+        /** @var array{0: string|null, 1: string|null}|null */
+        public ?array $usedCredentials = null;
+
         protected function createPdo(string $driver, array $config): PDO
         {
+            $this->usedCredentials = $this->credentials($config);
+
             return $this->pdo;
         }
     };
@@ -223,6 +229,43 @@ it('does not create anything when the database already exists on the server', fu
     expect($exitCode)->toBe(0)
         ->and($pdo->executed)->toBe([])
         ->and($output)->toContain('already exists');
+});
+
+it('connects with the credentials of the connection by default', function () {
+    config()->set('database.connections.mysql_test', [
+        'driver' => 'mysql',
+        'host' => '127.0.0.1',
+        'database' => 'app',
+        'username' => 'app_user',
+        'password' => 'app_password',
+    ]);
+
+    $command = fakeDbCreateCommand(new FakePdo);
+    runDbCreate($command, ['--connection' => 'mysql_test']);
+
+    expect($command->usedCredentials)->toBe(['app_user', 'app_password']);
+});
+
+it('asks for the password of the admin user instead of taking it as an option', function () {
+    config()->set('database.connections.mysql_test', [
+        'driver' => 'mysql',
+        'host' => '127.0.0.1',
+        'database' => 'app',
+        'username' => 'app_user',
+        'password' => 'app_password',
+    ]);
+
+    $pdo = new FakePdo(exists: false);
+    $command = fakeDbCreateCommand($pdo);
+    app(Kernel::class)->registerCommand($command);
+
+    $this->artisan('db:create', ['--connection' => 'mysql_test', '--admin-user' => 'root'])
+        ->expectsQuestion('Password for [root]', 'admin_password')
+        ->assertSuccessful();
+
+    expect($command->usedCredentials)->toBe(['root', 'admin_password'])
+        ->and($pdo->executed)->toBe(['create database if not exists `app`'])
+        ->and($command->getDefinition()->hasOption('admin-password'))->toBeFalse();
 });
 
 it('rejects database names with unsafe characters', function () {
