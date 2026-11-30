@@ -2,6 +2,7 @@
 
 namespace Blemli\Partysan;
 
+use Blemli\Partysan\Commands\AuditCommand;
 use Blemli\Partysan\Commands\DbCreateCommand;
 use Blemli\Partysan\Commands\DependencySwitchCommand;
 use Blemli\Partysan\Commands\OpenCommand;
@@ -21,6 +22,7 @@ class PartysanServiceProvider extends PackageServiceProvider
         $package
             ->name('partysan')
             ->hasConfigFile(['depswitch', 'partysan'])
+            ->hasCommand(AuditCommand::class)
             ->hasCommand(DependencySwitchCommand::class)
             ->hasCommand(DbCreateCommand::class)
             ->hasCommand(OpenCommand::class)

@@ -45,7 +45,7 @@ class KamalPlugin extends BasePlugin
     /** @return list<string> */
     protected function files(RenameContext $context): array
     {
-        $config = (string) config('partysan.rename.kamal.config', 'config/deploy.yml');
+        $config = (string) config('partysan.kamal.config', 'config/deploy.yml');
         $files = File::glob($context->path(preg_replace('/\.ya?ml$/', '*.yml', $config) ?? $config)) ?: [];
         $files = array_merge($files, File::glob($context->path(preg_replace('/\.ya?ml$/', '*.yaml', $config) ?? $config)) ?: []);
 

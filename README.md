@@ -20,7 +20,49 @@ just run `php artisan browse` and have fun.
 
 ## Commands
 
-`browse`, `dependency:switch`, `db:create`, `open`, `rename`
+`audit`, `browse`, `dependency:switch`, `db:create`, `open`, `rename`
+
+### audit
+
+Check everything the app is built on for known vulnerabilities (CVEs) and for runtimes that no longer get security fixes, with one command:
+
+```bash
+php artisan audit                     # composer, npm, docker images and end-of-life runtimes
+php artisan audit --critical          # only critical vulnerabilities
+php artisan audit --severity=high     # high and critical
+php artisan audit --no-dev            # leave out development dependencies
+php artisan audit --only=composer,npm
+php artisan audit --without=docker
+php artisan audit --ignore=CVE-2026-0001   # accept a finding for a week, then audit
+php artisan audit --path=../my-package # audit another directory, e.g. a package checkout
+php artisan audit --json              # machine-readable, e.g. for CI
+php artisan audit -v                  # also print the advisory links
+```
+
+| scanner | what it audits | tool |
+|---|---|---|
+| `composer` | `composer.lock` (or the installed packages when there is no lockfile) | `composer audit` |
+| `npm` | the lockfile of whichever package manager the project uses | `npm audit`, `pnpm audit`, `yarn audit` / `yarn npm audit`, `bun audit` |
+| `docker` | the base images of every `Dockerfile` (all build stages, `ARG` defaults filled in), the images of compose services and of kamal accessories, plus `audit.docker.images` from the config | `trivy`, `grype` or `docker scout`, whichever is installed first |
+| `eol` | whether the release of PHP, Laravel, Node, the database server of the default connection and every docker image tag (`php:8.3-fpm`, `postgres:16`, `node:22-alpine`, ...) is past its end of life | [endoflife.date](https://endoflife.date) |
+
+A scanner only runs when the project uses its technology. The command exits with `1` when a vulnerability is reported **or when something could not be audited** (a tool that is not installed, an image that cannot be pulled, no network), so a broken check never looks like a clean one; skip a scanner on purpose with `--without`.
+
+`--severity` (or `audit.severity` in the config) sets the lowest severity that is reported and fails the command; what stays below it is only counted. Advisories without any severity, which `composer audit` produces for some sources, are shown by default and hidden as soon as a threshold is set.
+
+The `eol` scanner reports a release that is past its end of life as `high`, and as `low` during the last 90 days before it (`audit.eol.warn_days`). PHP, Node and the database server are the ones this machine runs and reaches, which is not necessarily what production runs; the image tags describe what gets deployed. Tags that name no release (`latest`, a bare major like `php:8`) cannot be judged and are left out. It makes one request per product to endoflife.date and sends nothing about the app.
+
+`--ignore=<id>[,<id>]` records the ids from the ID column in `.audit-ignore.json` in the project root and keeps them quiet for 7 days (`audit.ignore.days`), after which they are reported again by themselves. Ignored findings are listed on every run and do not fail the command. Commit the file so the team and CI share the decision; delete a line to end it early.
+
+`--path=<dir>` audits another directory instead of the app, which is how a package that has no `artisan` of its own gets audited: run the command from any app that has partysan installed. The path is relative to the current working directory (`~` works), and the ignore list is read from and written to that directory. A package without a committed `composer.lock` is audited by its installed `vendor` directory, so run `composer install` there first. With `--path` the `eol` scanner takes the Laravel version from that directory's `composer.lock` and leaves the database out, since both would otherwise describe the app running the command.
+
+Images that the project builds itself (a compose service with `build:`, the kamal `image:`) are not scanned directly; their base images are. Add the image you ship to `audit.docker.images` to scan the final result too. Images whose name depends on a variable without a default are skipped with a warning.
+
+Anything else can be hooked in as a scanner: implement `Blemli\Partysan\Audit\AuditScanner` and register it in `config/partysan.php` under `audit.scanners`, or from a service provider:
+
+```php
+app(\Blemli\Partysan\Partysan::class)->auditScanner(MyRuntimeScanner::class);
+```
 
 ### db:create
 
